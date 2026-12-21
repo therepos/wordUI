@@ -1,50 +1,81 @@
-# TEMPORARY: tests the double-click installer built from therepos/excelUI scripts/setup.ps1. Reverted after the test.
+# Rebuilds src/dotm/wordUI.dotm whenever the VBA modules or the ribbon change, so the
+# add-in never has to be rebuilt by hand:
+#   src/bas/*.bas              -> the add-in's VBA modules
+#   src/ribbon/customUI14.xml  -> the add-in's ribbon
+# The build installs Word on the runner, imports the sources, compiles the VBA and commits
+# the new .dotm to the branch. Nothing is committed if the code does not compile.
+# On main it then starts the Release workflow, because a commit made by a workflow does
+# not start other workflows by itself.
 name: Build Add-in
+
 on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/bas/**/*.bas'
+      - 'src/ribbon/**'
+      - 'scripts/build-dotm.ps1'
+      - '.github/workflows/ci-build.yml'
   workflow_dispatch:
+
 permissions:
-  contents: read
+  contents: write
+  actions: write
+
+concurrency:
+  group: build-addin-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  test:
+  build:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: { repository: therepos/excelUI, ref: claude/keen-meitner-un46oa, path: excelUI }
-      - name: Build the three installers (local files, and fetched as wordUI's release does)
+        with:
+          fetch-depth: 0
+
+      - name: Install Word and allow VBA automation
+        uses: DecimalTurn/setup-vba@797e4a232699a98507cb4411d5bea3697427ad57 # v0.3.0
+        with:
+          office-apps: Word
+
+      - name: Build wordUI.dotm
         shell: pwsh
+        timeout-minutes: 15
+        run: ./scripts/build-dotm.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wordUI
+          path: src/dotm/wordUI.dotm
+          if-no-files-found: error
+
+      - name: Commit the built add-in
+        id: commit
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force -Path "rel dir" | Out-Null
-          ./excelUI/scripts/mksetup.ps1 -Product excelUI -Out "rel dir\excelUIsetup.cmd"
-          ./excelUI/scripts/mksetup.ps1 -Product excelEY -Out "rel dir\excelEYsetup.cmd"
-          $from = "https://github.com/therepos/excelUI/raw/claude/keen-meitner-un46oa/scripts"
-          Invoke-WebRequest -Uri "$from/mksetup.ps1" -OutFile "rel dir\mksetup.ps1" -UseBasicParsing
-          & "rel dir\mksetup.ps1" -Product wordUI -Out "rel dir\wordUIsetup.cmd" -From $from
-          Get-Content "rel dir\wordUIsetup.cmd" -TotalCount 12
-      - name: excelUIsetup.cmd, install (1) then exit (0)
-        shell: cmd
-        run: (echo 1& echo 0) | "rel dir\excelUIsetup.cmd"
-      - name: excelEYsetup.cmd and wordUIsetup.cmd, install
-        if: always()
-        shell: cmd
-        run: |
-          (echo 1& echo 0) | "rel dir\excelEYsetup.cmd"
-          (echo 1& echo 0) | "rel dir\wordUIsetup.cmd"
-      - name: Check all three are installed
-        if: always()
-        shell: powershell
-        run: |
-          $o = Get-ItemProperty 'HKCU:\Software\Microsoft\Office\16.0\Excel\Options'; $o | Format-List OPEN*
-          $ok = (Test-Path "$env:APPDATA\Microsoft\AddIns\excelUI.xlam") -and (Test-Path "$env:APPDATA\Microsoft\AddIns\excelEY.xlam") -and (Test-Path "$env:APPDATA\Microsoft\Word\STARTUP\wordUI.dotm")
-          if (-not $ok -or $o.OPEN -notlike '*excelUI.xlam*' -or $o.OPEN1 -notlike '*excelEY.xlam*') { throw 'Install check failed' }
-      - name: excelUIsetup.cmd, update (1), back to menu (1), remove (2), confirm (y), exit (0)
-        if: always()
-        shell: cmd
-        run: (echo 1& echo 1& echo 2& echo y& echo 0) | "rel dir\excelUIsetup.cmd"
-      - name: Check excelUI is removed and excelEY still loads
-        if: always()
-        shell: powershell
-        run: |
-          $o = Get-ItemProperty 'HKCU:\Software\Microsoft\Office\16.0\Excel\Options'; $o | Format-List OPEN*
-          if ((Test-Path "$env:APPDATA\Microsoft\AddIns\excelUI.xlam") -or $o.OPEN -notlike '*excelEY.xlam*' -or $o.OPEN1) { throw 'Remove check failed' }
-          if (Get-ChildItem $env:TEMP -Filter 'addin-setup-*.ps1') { throw 'The temporary script was left behind' }
+          git add src/dotm/wordUI.dotm
+          if [ -z "$(git status --porcelain -- src/dotm/wordUI.dotm)" ]; then
+            echo "The add-in did not change."
+            exit 0
+          fi
+          git config user.name "therepos"
+          git config user.email "therepos@users.noreply.github.com"
+          git commit -m "Auto-build wordUI.dotm from ${GITHUB_SHA::7}"
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "$GITHUB_REF_NAME" && git push origin "HEAD:$GITHUB_REF_NAME"; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Could not push the built add-in." >&2
+          exit 1
+
+      - name: Start the Release workflow
+        if: steps.commit.outputs.pushed == 'true' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci-rel.yml --ref main
