@@ -53,26 +53,28 @@ End Sub
 
 
 ' ===== FONT COLOUR ===========================================================
-' Turns every shade of blue text (RGB or theme colour, incl. hyperlinks) to
-' black across all stories: body, tables, headers, footers, footnotes,
-' endnotes, comments and text boxes. One undo step.
+' Turns every shade of blue text to black across all stories: body, tables,
+' headers, footers, footnotes, endnotes, comments and text boxes. Covers plain
+' RGB colours and theme colours (headings, hyperlinks). One undo step.
 
 Public Sub DocFontBlueToBlack()
 
     Dim story As Range
     Dim rng As Range
     Dim ur As UndoRecord
+    Dim themeBlue(0 To 15) As Boolean
     Dim total As Long
 
     On Error GoTo CleanUp
     Application.ScreenUpdating = False
+    LoadThemeBlues ActiveDocument, themeBlue
     Set ur = Application.UndoRecord
     ur.StartCustomRecord "Blue font to black"
 
     For Each story In ActiveDocument.StoryRanges
         Set rng = story
         Do While Not rng Is Nothing
-            total = total + BlueToBlackInRange(rng)
+            total = total + BlueToBlackInRange(rng, themeBlue)
             Set rng = rng.NextStoryRange
         Loop
     Next story
@@ -90,7 +92,7 @@ CleanUp:
 
 End Sub
 
-Private Function BlueToBlackInRange(ByVal rng As Range) As Long
+Private Function BlueToBlackInRange(ByVal rng As Range, ByRef themeBlue() As Boolean) As Long
 
     Dim w As Range
     Dim ch As Range
@@ -98,7 +100,7 @@ Private Function BlueToBlackInRange(ByVal rng As Range) As Long
 
     ' Fast path: whole story is one uniform colour
     If rng.Font.Color <> wdUndefined Then
-        If IsBlueFont(rng.Font) Then
+        If IsBlueFont(rng.Font, themeBlue) Then
             rng.Font.Color = wdColorBlack
             BlueToBlackInRange = 1
         End If
@@ -108,12 +110,14 @@ Private Function BlueToBlackInRange(ByVal rng As Range) As Long
     For Each w In rng.Words
         If w.Font.Color = wdUndefined Then
             For Each ch In w.Characters
-                If IsBlueFont(ch.Font) Then
+                If ch.Font.Color = wdUndefined Then
+                    cnt = cnt + BlueToBlackByPosition(ch, themeBlue)
+                ElseIf IsBlueFont(ch.Font, themeBlue) Then
                     ch.Font.Color = wdColorBlack
                     cnt = cnt + 1
                 End If
             Next ch
-        ElseIf IsBlueFont(w.Font) Then
+        ElseIf IsBlueFont(w.Font, themeBlue) Then
             w.Font.Color = wdColorBlack
             cnt = cnt + 1
         End If
@@ -122,26 +126,54 @@ Private Function BlueToBlackInRange(ByVal rng As Range) As Long
 
 End Function
 
-Private Function IsBlueFont(ByVal f As Font) As Boolean
-    Dim c As Long
-    c = ResolvedFontRGB(f)
-    If c < 0 Then Exit Function
-    IsBlueFont = IsBlueRGB(c)
+' One "character" can still span hidden field codes: the first and last
+' character of a hyperlink or other field do. Go through it position by position.
+Private Function BlueToBlackByPosition(ByVal ch As Range, ByRef themeBlue() As Boolean) As Long
+    Dim one As Range
+    Dim pos As Long
+    Dim cnt As Long
+
+    Set one = ch.Duplicate
+    For pos = ch.Start To ch.End - 1
+        one.SetRange pos, pos + 1
+        If IsBlueFont(one.Font, themeBlue) Then
+            one.Font.Color = wdColorBlack
+            cnt = cnt + 1
+        End If
+    Next pos
+    BlueToBlackByPosition = cnt
 End Function
 
-' Returns plain RGB (0..&HFFFFFF), or -1 for automatic/mixed/unknown.
-Private Function ResolvedFontRGB(ByVal f As Font) As Long
-    Dim c As Long
-    c = f.Color
-    If c = wdColorAutomatic Or c = wdUndefined Then ResolvedFontRGB = -1: Exit Function
-    If c >= 0 And c <= &HFFFFFF Then ResolvedFontRGB = c: Exit Function
+' Marks which of the document's theme colours (by WdThemeColorIndex) are blue.
+Private Sub LoadThemeBlues(ByVal doc As Document, ByRef themeBlue() As Boolean)
+    Dim i As Long
+    Dim slot As Long
 
-    ' Theme colour or other encoded value: resolve to actual RGB
-    On Error Resume Next
-    c = f.TextColor.RGB
-    If Err.Number <> 0 Or c < 0 Or c > &HFFFFFF Then c = -1
-    On Error GoTo 0
-    ResolvedFontRGB = c
+    On Error Resume Next    ' a theme colour that cannot be read counts as not blue
+    For i = 0 To 15
+        Select Case i
+            Case 12: slot = 2       ' Background 1 = Light 1
+            Case 13: slot = 1       ' Text 1       = Dark 1
+            Case 14: slot = 4       ' Background 2 = Light 2
+            Case 15: slot = 3       ' Text 2       = Dark 2
+            Case Else: slot = i + 1 ' Dark/Light 1-2, Accent 1-6, Hyperlink, Followed
+        End Select
+        themeBlue(i) = IsBlueRGB(doc.DocumentTheme.ThemeColorScheme.Colors(slot).RGB)
+    Next i
+End Sub
+
+Private Function IsBlueFont(ByVal f As Font, ByRef themeBlue() As Boolean) As Boolean
+    Dim c As Long
+
+    c = f.Color
+    If c = wdColorAutomatic Or c = wdUndefined Then Exit Function
+    If c >= 0 And c <= &HFFFFFF Then
+        IsBlueFont = IsBlueRGB(c)
+    ElseIf (c And &HF0000000) = &HD0000000 Then
+        ' Theme colour: the top byte is &HD0 + the theme colour index.
+        ' Tints and shades keep the hue, so the base colour decides.
+        IsBlueFont = themeBlue((c And &HF000000) \ &H1000000)
+    End If
 End Function
 
 Private Function IsBlueRGB(ByVal c As Long) As Boolean
@@ -154,6 +186,8 @@ Private Function IsBlueRGB(ByVal c As Long) As Boolean
     Dim r As Double, g As Double, b As Double
     Dim mx As Double, mn As Double, d As Double
     Dim h As Double, s As Double, l As Double
+
+    If c < 0 Or c > &HFFFFFF Then Exit Function
 
     r = (c And &HFF) / 255#
     g = ((c \ &H100) And &HFF) / 255#

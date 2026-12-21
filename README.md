@@ -4,6 +4,15 @@
 2. Install with wordUIsetup.cmd
 3. The addin will be located at `%APPDATA%\Microsoft\Word\Startup`.
 
+## Build
+
+`src/dotm/wordUI.dotm` is built by the `Build Add-in` workflow. Edit the sources and push to `main`:
+
+- `src/bas/*.bas`: the VBA modules.
+- `src/ribbon/customUI14.xml`: the ribbon. A button runs the macro named in its `tag`.
+
+The workflow imports the sources into the add-in, compiles the VBA, commits the new `wordUI.dotm` and starts a release. If the code does not compile, the add-in is left as it is.
+
 ## Structure
 
 ```
@@ -12,10 +21,12 @@ wordUI
 │   └── workflows
 ├── .scraps
 ├── docs
+├── scripts
 └── src
     └── bas
     └── cmd
     └── dotm
+    └── ribbon
 ```
 
 ## Resources
