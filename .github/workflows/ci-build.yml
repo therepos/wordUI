@@ -1,55 +1,81 @@
-# TEMPORARY: tests scripts/compile-check.ps1 on real Office. Reverted after the test.
+# Rebuilds src/dotm/wordUI.dotm whenever the VBA modules or the ribbon change, so the
+# add-in never has to be rebuilt by hand:
+#   src/bas/*.bas              -> the add-in's VBA modules
+#   src/ribbon/customUI14.xml  -> the add-in's ribbon
+# The build installs Word on the runner, imports the sources, compiles the VBA and commits
+# the new .dotm to the branch. Nothing is committed if the code does not compile.
+# On main it then starts the Release workflow, because a commit made by a workflow does
+# not start other workflows by itself.
 name: Build Add-in
+
 on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/bas/**/*.bas'
+      - 'src/ribbon/**'
+      - 'scripts/build-dotm.ps1'
+      - '.github/workflows/ci-build.yml'
   workflow_dispatch:
+
 permissions:
-  contents: read
+  contents: write
+  actions: write
+
+concurrency:
+  group: build-addin-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  test:
+  build:
     runs-on: windows-latest
-    timeout-minutes: 70
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: { path: wordUI }
-      - uses: actions/checkout@v4
-        with: { repository: therepos/excelUI, ref: claude/keen-meitner-un46oa, path: excelUI }
-      - name: Install Word and Excel
+        with:
+          fetch-depth: 0
+
+      - name: Install Word and allow VBA automation
         uses: DecimalTurn/setup-vba@797e4a232699a98507cb4411d5bea3697427ad57 # v0.3.0
         with:
-          office-apps: Word,Excel
-      - name: Word, Windows PowerShell 5.1, local path (expect PASS)
-        if: always()
-        shell: powershell
-        run: .\wordUI\scripts\compile-check.ps1 -Path wordUI
-      - name: Word, irm piped to iex, branch download (expect PASS)
-        if: always()
+          office-apps: Word
+
+      - name: Build wordUI.dotm
         shell: pwsh
+        timeout-minutes: 15
+        run: ./scripts/build-dotm.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wordUI
+          path: src/dotm/wordUI.dotm
+          if-no-files-found: error
+
+      - name: Commit the built add-in
+        id: commit
+        shell: bash
         run: |
-          & ([scriptblock]::Create((irm https://raw.githubusercontent.com/therepos/wordUI/claude/keen-meitner-un46oa/scripts/compile-check.ps1))) -Branch claude/keen-meitner-un46oa
-          irm https://raw.githubusercontent.com/therepos/wordUI/claude/keen-meitner-un46oa/scripts/compile-check.ps1 | iex
-      - name: Word, broken module (expect FAIL)
-        if: always()
-        shell: pwsh
-        run: |
-          Add-Content wordUI\src\bas\Subs.bas "`r`nSub BrokenForTest()`r`n    Dim x As NoSuchType`r`n    x = = 1`r`nEnd Sub"
-          $failed = $false
-          try { .\wordUI\scripts\compile-check.ps1 -Path wordUI -TimeoutSeconds 30 } catch { $failed = $true; Write-Host "Got expected failure: $($_.Exception.Message)" }
-          git -C wordUI checkout -- src/bas/Subs.bas
-          if (-not $failed) { throw "A broken module passed the check." }
-      - name: Excel, Windows PowerShell 5.1, local path (expect PASS)
-        if: always()
-        shell: powershell
-        run: .\excelUI\scripts\compile-check.ps1 -Path excelUI
-      - name: Excel, irm piped to iex, one product (expect PASS)
-        if: always()
-        shell: pwsh
-        run: |
-          & ([scriptblock]::Create((irm https://raw.githubusercontent.com/therepos/excelUI/claude/keen-meitner-un46oa/scripts/compile-check.ps1))) -Branch claude/keen-meitner-un46oa -Product excelEY
-      - name: Excel, broken module (expect FAIL)
-        if: always()
-        shell: pwsh
-        run: |
-          Add-Content excelUI\src\excelUI\Subs.bas "`r`nSub BrokenForTest()`r`n    Dim x As NoSuchType`r`nEnd Sub"
-          $failed = $false
-          try { .\excelUI\scripts\compile-check.ps1 -Path excelUI -Product excelUI -TimeoutSeconds 30 } catch { $failed = $true; Write-Host "Got expected failure: $($_.Exception.Message)" }
-          if (-not $failed) { throw "A broken module passed the check." }
+          git add src/dotm/wordUI.dotm
+          if [ -z "$(git status --porcelain -- src/dotm/wordUI.dotm)" ]; then
+            echo "The add-in did not change."
+            exit 0
+          fi
+          git config user.name "therepos"
+          git config user.email "therepos@users.noreply.github.com"
+          git commit -m "Auto-build wordUI.dotm from ${GITHUB_SHA::7}"
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "$GITHUB_REF_NAME" && git push origin "HEAD:$GITHUB_REF_NAME"; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Could not push the built add-in." >&2
+          exit 1
+
+      - name: Start the Release workflow
+        if: steps.commit.outputs.pushed == 'true' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci-rel.yml --ref main
