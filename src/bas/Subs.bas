@@ -7,6 +7,7 @@ Option Explicit
 '
 ' Contents:
 '   - DocFontSizeDecrease / DocFontSizeIncrease
+'   - DocFontBlueToBlack
 '   - DocSpacingSingle
 '   - SelListAlphaRoman
 '   - RunPresetFontArial / RunPresetFontEY / RunPresetFontTimes /
@@ -49,6 +50,137 @@ Sub DocFontSizeIncrease()
     Application.ScreenUpdating = True
 
 End Sub
+
+
+' ===== FONT COLOUR ===========================================================
+' Turns every shade of blue text (RGB or theme colour, incl. hyperlinks) to
+' black across all stories: body, tables, headers, footers, footnotes,
+' endnotes, comments and text boxes. One undo step.
+
+Public Sub DocFontBlueToBlack()
+
+    Dim story As Range
+    Dim rng As Range
+    Dim ur As UndoRecord
+    Dim total As Long
+
+    On Error GoTo CleanUp
+    Application.ScreenUpdating = False
+    Set ur = Application.UndoRecord
+    ur.StartCustomRecord "Blue font to black"
+
+    For Each story In ActiveDocument.StoryRanges
+        Set rng = story
+        Do While Not rng Is Nothing
+            total = total + BlueToBlackInRange(rng)
+            Set rng = rng.NextStoryRange
+        Loop
+    Next story
+
+CleanUp:
+    If Not ur Is Nothing Then
+        If ur.IsRecordingCustomRecord Then ur.EndCustomRecord
+    End If
+    Application.ScreenUpdating = True
+    If Err.Number <> 0 Then
+        MsgBox "Error " & Err.Number & ": " & Err.Description, vbExclamation, "Font"
+    Else
+        MsgBox total & " blue text segment(s) changed to black.", vbInformation, "Font"
+    End If
+
+End Sub
+
+Private Function BlueToBlackInRange(ByVal rng As Range) As Long
+
+    Dim w As Range
+    Dim ch As Range
+    Dim cnt As Long
+
+    ' Fast path: whole story is one uniform colour
+    If rng.Font.Color <> wdUndefined Then
+        If IsBlueFont(rng.Font) Then
+            rng.Font.Color = wdColorBlack
+            BlueToBlackInRange = 1
+        End If
+        Exit Function
+    End If
+
+    For Each w In rng.Words
+        If w.Font.Color = wdUndefined Then
+            For Each ch In w.Characters
+                If IsBlueFont(ch.Font) Then
+                    ch.Font.Color = wdColorBlack
+                    cnt = cnt + 1
+                End If
+            Next ch
+        ElseIf IsBlueFont(w.Font) Then
+            w.Font.Color = wdColorBlack
+            cnt = cnt + 1
+        End If
+    Next w
+    BlueToBlackInRange = cnt
+
+End Function
+
+Private Function IsBlueFont(ByVal f As Font) As Boolean
+    Dim c As Long
+    c = ResolvedFontRGB(f)
+    If c < 0 Then Exit Function
+    IsBlueFont = IsBlueRGB(c)
+End Function
+
+' Returns plain RGB (0..&HFFFFFF), or -1 for automatic/mixed/unknown.
+Private Function ResolvedFontRGB(ByVal f As Font) As Long
+    Dim c As Long
+    c = f.Color
+    If c = wdColorAutomatic Or c = wdUndefined Then ResolvedFontRGB = -1: Exit Function
+    If c >= 0 And c <= &HFFFFFF Then ResolvedFontRGB = c: Exit Function
+
+    ' Theme colour or other encoded value: resolve to actual RGB
+    On Error Resume Next
+    c = f.TextColor.RGB
+    If Err.Number <> 0 Or c < 0 Or c > &HFFFFFF Then c = -1
+    On Error GoTo 0
+    ResolvedFontRGB = c
+End Function
+
+Private Function IsBlueRGB(ByVal c As Long) As Boolean
+    ' Hue/saturation/lightness bounds treated as "blue"
+    Const BLUE_HUE_MIN As Double = 185     ' just past cyan/teal
+    Const BLUE_HUE_MAX As Double = 260     ' just before purple
+    Const BLUE_SAT_MIN As Double = 0.12    ' excludes greys
+    Const BLUE_LIGHT_MAX As Double = 0.97  ' excludes near-white
+
+    Dim r As Double, g As Double, b As Double
+    Dim mx As Double, mn As Double, d As Double
+    Dim h As Double, s As Double, l As Double
+
+    r = (c And &HFF) / 255#
+    g = ((c \ &H100) And &HFF) / 255#
+    b = ((c \ &H10000) And &HFF) / 255#
+
+    mx = r: If g > mx Then mx = g
+    If b > mx Then mx = b
+    mn = r: If g < mn Then mn = g
+    If b < mn Then mn = b
+    d = mx - mn
+    If d = 0 Then Exit Function          ' pure grey/black/white
+
+    l = (mx + mn) / 2
+    s = d / (1 - Abs(2 * l - 1))
+
+    If mx = r Then
+        h = 60 * ((g - b) / d)
+    ElseIf mx = g Then
+        h = 60 * ((b - r) / d + 2)
+    Else
+        h = 60 * ((r - g) / d + 4)
+    End If
+    If h < 0 Then h = h + 360
+
+    IsBlueRGB = (h >= BLUE_HUE_MIN And h <= BLUE_HUE_MAX _
+                 And s >= BLUE_SAT_MIN And l <= BLUE_LIGHT_MAX)
+End Function
 
 
 ' ===== SPACING ===============================================================
