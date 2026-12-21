@@ -1,12 +1,10 @@
 ## Usage
 
-Paste into PowerShell (no admin, Word closed):
+1. Download the latest [release](https://github.com/therepos/wordUI/releases/wordUI/latest/download/wordUI.zip).
+2. Unzip it and double-click `wordUIsetup.cmd`, then press `1` to install (or update). Press `2` to remove.
+3. The add-in is placed in `%APPDATA%\Microsoft\Word\Startup` and loads when Word starts.
 
-```powershell
-irm https://github.com/therepos/excelUI/raw/main/scripts/setup.ps1 | iex
-```
-
-Pick `wordUI`, then Install, Update or Remove. The installer is shared with the Excel add-ins and lives in [therepos/excelUI](https://github.com/therepos/excelUI/blob/main/scripts/setup.ps1). The add-in goes to `%APPDATA%\Microsoft\Word\Startup`.
+The installer is shared with the Excel add-ins: it is `scripts/setup.ps1` in [therepos/excelUI](https://github.com/therepos/excelUI), packed into `wordUIsetup.cmd` when a release is made.
 
 ## Build
 
